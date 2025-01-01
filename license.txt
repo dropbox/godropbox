@@ -1,4 +1,4 @@
-Copyright (c) 2014 Dropbox, Inc.
+Copyright (c) 2025 Dropbox, Inc.
 All rights reserved.
 
 Redistribution and use in source and binary forms, with or without
