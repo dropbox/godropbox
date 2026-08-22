@@ -12,7 +12,8 @@ type ConnectionOptions struct {
 	MaxActiveConnections int32
 
 	// The maximum number of idle connections per host that are kept alive by
-	// the connection pool.
+	// the connection pool. When unset (zero), a default of 2 is used so the
+	// Go zero value does not disable idle reuse and force a dial on every Get.
 	MaxIdleConnections uint32
 
 	// The maximum amount of time an idle connection can alive (if specified).

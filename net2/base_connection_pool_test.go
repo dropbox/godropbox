@@ -288,6 +288,30 @@ func (s *BaseConnectionPoolSuite) TestMaxActiveConnections(c *C) {
 	c.Assert(pool.NumActive(), Equals, int32(0))
 }
 
+func (s *BaseConnectionPoolSuite) TestDefaultMaxIdleConnections(c *C) {
+	// Unset MaxIdleConnections used to mean keep zero idle handles, which
+	// forced a dial on every Get. Zero now applies a small default idle size.
+	dialer := fakeDialer{}
+	mockClock := time2.MockClock{}
+
+	options := ConnectionOptions{
+		Dial:    dialer.FakeDial,
+		NowFunc: mockClock.Now,
+	}
+	pool := NewSimpleConnectionPool(options)
+	pool.Register("foo", "bar")
+
+	c1, err := pool.Get("foo", "bar")
+	c.Assert(err, IsNil)
+	err = c1.ReleaseConnection()
+	c.Assert(err, IsNil)
+	c.Assert(pool.NumIdle(), Equals, 1)
+
+	c2, err := pool.Get("foo", "bar")
+	c.Assert(err, IsNil)
+	c.Assert(SameConnection(c1, c2), IsTrue)
+}
+
 func (s *BaseConnectionPoolSuite) TestMaxIdleConnections(c *C) {
 	dialer := fakeDialer{}
 	mockClock := time2.MockClock{}

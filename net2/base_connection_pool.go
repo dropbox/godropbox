@@ -10,6 +10,9 @@ import (
 
 const defaultDialTimeout = 1 * time.Second
 
+// Default idle pool size when ConnectionOptions.MaxIdleConnections is unset.
+const defaultMaxIdleConnections uint32 = 2
+
 func defaultDialFunc(network string, address string) (net.Conn, error) {
 	return net.DialTimeout(network, address, defaultDialTimeout)
 }
@@ -53,9 +56,14 @@ func newBaseConnectionPool(
 		return handle.(net.Conn).Close()
 	}
 
+	maxIdle := options.MaxIdleConnections
+	if maxIdle == 0 {
+		maxIdle = defaultMaxIdleConnections
+	}
+
 	poolOptions := rp.Options{
 		MaxActiveHandles:   options.MaxActiveConnections,
-		MaxIdleHandles:     options.MaxIdleConnections,
+		MaxIdleHandles:     maxIdle,
 		MaxIdleTime:        options.MaxIdleTime,
 		OpenMaxConcurrency: options.DialMaxConcurrency,
 		Open:               openFunc,
