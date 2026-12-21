@@ -1,6 +1,9 @@
 package resource_pool
 
 import (
+	"testing"
+	"time"
+
 	. "gopkg.in/check.v1"
 
 	"github.com/dropbox/godropbox/time2"
@@ -135,4 +138,78 @@ func (s *MultiResourcePoolSuite) TestLameDuck(c *C) {
 
 	err = s.pool.Register("zzz")
 	c.Assert(err, NotNil)
+}
+
+func TestMultiResourcePoolCloseCallback(t *testing.T) {
+	for _, shutdown := range []bool{false, true} {
+		name := "Unregister"
+		if shutdown {
+			name = "EnterLameDuckMode"
+		}
+		t.Run(name, func(t *testing.T) {
+			var pool ResourcePool
+			closed := 0
+			pool = NewMultiResourcePool(Options{
+				MaxIdleHandles: 1,
+				Open: func(loc string) (interface{}, error) {
+					return loc, nil
+				},
+				Close: func(handle interface{}) error {
+					// A cleanup callback can collect pool statistics.
+					pool.NumActive()
+					closed++
+					return nil
+				},
+			}, nil)
+			for _, loc := range []string{"foo", "bar"} {
+				if err := pool.Register(loc); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h, err := pool.Get("foo")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := h.Release(); err != nil {
+				t.Fatal(err)
+			}
+
+			done := make(chan error, 1)
+			go func() {
+				if shutdown {
+					pool.EnterLameDuckMode()
+					done <- nil
+				} else {
+					done <- pool.Unregister("foo")
+				}
+			}()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("pool blocked in Close callback")
+			}
+			if closed != 1 {
+				t.Fatalf("closed %d handles, want 1", closed)
+			}
+			if _, err := pool.Get("foo"); err == nil {
+				t.Fatal("got a handle from a drained pool")
+			}
+			h, err = pool.Get("bar")
+			if shutdown {
+				if err == nil {
+					t.Fatal("got a handle after shutdown")
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := h.Discard(); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
 }
