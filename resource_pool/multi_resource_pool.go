@@ -117,12 +117,14 @@ func (p *multiResourcePool) Register(resourceLocation string) error {
 // See ResourcePool for documentation.
 func (p *multiResourcePool) Unregister(resourceLocation string) error {
 	p.rwMutex.Lock()
-	defer p.rwMutex.Unlock()
+	pool := p.locationPools[resourceLocation]
+	delete(p.locationPools, resourceLocation)
+	p.rwMutex.Unlock()
 
-	if pool, inMap := p.locationPools[resourceLocation]; inMap {
+	// Draining a sub-pool can invoke a user-supplied Close callback.
+	if pool != nil {
 		_ = pool.Unregister("")
 		pool.EnterLameDuckMode()
-		delete(p.locationPools, resourceLocation)
 	}
 	return nil
 }
@@ -143,7 +145,14 @@ func (p *multiResourcePool) ListRegistered() []string {
 func (p *multiResourcePool) Get(
 	resourceLocation string) (ManagedHandle, error) {
 
-	pool := p.getPool(resourceLocation)
+	p.rwMutex.RLock()
+	pool := p.locationPools[resourceLocation]
+	draining := p.isLameDuck
+	p.rwMutex.RUnlock()
+
+	if draining {
+		return nil, errors.New("cannot get handles from a lame duck resource pool")
+	}
 	if pool == nil {
 		return nil, errors.Newf(
 			"%s is not registered in the resource pool",
@@ -179,11 +188,14 @@ func (p *multiResourcePool) Discard(handle ManagedHandle) error {
 // See ResourcePool for documentation.
 func (p *multiResourcePool) EnterLameDuckMode() {
 	p.rwMutex.Lock()
-	defer p.rwMutex.Unlock()
-
 	p.isLameDuck = true
-
+	pools := make([]ResourcePool, 0, len(p.locationPools))
 	for _, pool := range p.locationPools {
+		pools = append(pools, pool)
+	}
+	p.rwMutex.Unlock()
+
+	for _, pool := range pools {
 		pool.EnterLameDuckMode()
 	}
 }
