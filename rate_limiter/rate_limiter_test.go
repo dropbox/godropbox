@@ -278,3 +278,57 @@ func (s *RateLimiterSuite) TestUnthrottled(c *C) {
 		c.FailNow()
 	}
 }
+
+func TestZeroMaxQuotaThrottleReturns(t *testing.T) {
+	limiter, err := NewRateLimiter(0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer limiter.Stop()
+
+	done := make(chan bool, 1)
+	go func() {
+		done <- limiter.Throttle(1)
+	}()
+
+	select {
+	case throttled := <-done:
+		if throttled {
+			t.Error("direct zero-quota call should return false")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Throttle remained blocked with zero max quota")
+	}
+}
+
+func TestTransitionToZeroMaxQuotaReleasesWaiter(t *testing.T) {
+	limiter, err := NewRateLimiter(1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer limiter.Stop()
+
+	if throttled := limiter.Throttle(1); throttled {
+		t.Fatal("initial call unexpectedly blocked")
+	}
+
+	done := make(chan bool, 1)
+	go func() {
+		done <- limiter.Throttle(1)
+	}()
+
+	// Let the second call consume the empty bucket and enter cond.Wait.
+	time.Sleep(50 * time.Millisecond)
+	if err := limiter.SetMaxQuota(0); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case throttled := <-done:
+		if !throttled {
+			t.Error("waiter released after blocking should return true")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("waiter remained blocked after max quota changed to zero")
+	}
+}
