@@ -1,9 +1,9 @@
 package sync2
 
 import (
+	"container/list"
 	"fmt"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -91,64 +91,69 @@ func NewUnboundedSemaphore(initialCount int) Semaphore {
 	res := &unboundedSemaphore{
 		counter: int64(initialCount),
 	}
-	res.cond.L = &res.lock
 	return res
 }
 
 type unboundedSemaphore struct {
 	lock    sync.Mutex
-	cond    sync.Cond
 	counter int64
+	waiters list.List
 }
 
 func (s *unboundedSemaphore) Release() {
 	s.lock.Lock()
 	s.counter += 1
-	if s.counter > 0 {
-		// Not broadcasting here since it's unlike we can satify all waiting
-		// goroutines.  Instead, we will Signal again if there are left over
-		// quota after Acquire, in case of lost wakeups.
-		s.cond.Signal()
+	for s.counter > 0 && s.waiters.Len() > 0 {
+		front := s.waiters.Front()
+		s.waiters.Remove(front)
+		close(front.Value.(chan struct{}))
+		s.counter -= 1
 	}
 	s.lock.Unlock()
 }
 
 func (s *unboundedSemaphore) Acquire() {
-	s.lock.Lock()
-	for s.counter < 1 {
-		s.cond.Wait()
-	}
-	s.counter -= 1
-	if s.counter > 0 {
-		s.cond.Signal()
-	}
-	s.lock.Unlock()
+	s.acquire(nil)
 }
 
 func (s *unboundedSemaphore) TryAcquire(timeout time.Duration) bool {
-	done := make(chan bool, 1)
-	// Gate used to communicate between the threads and decide what the result
-	// is.  If the main thread decides, we have timed out, otherwise we succeed.
-	decided := new(int32)
-	atomic.StoreInt32(decided, 0)
-	go func() {
-		s.Acquire()
-		if atomic.SwapInt32(decided, 1) == 0 {
-			// Acquire won the race
-			done <- true
-		} else {
-			// If we already decided the result, and this thread did not win
-			s.Release()
-		}
-	}()
-	select {
-	case <-done:
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	return s.acquire(timer.C)
+}
+
+func (s *unboundedSemaphore) acquire(done <-chan time.Time) bool {
+	s.lock.Lock()
+	if s.counter > 0 {
+		s.counter -= 1
+		s.lock.Unlock()
 		return true
-	case <-time.After(timeout):
-		if atomic.SwapInt32(decided, 1) == 1 {
-			// The other thread already decided the result
+	}
+
+	ready := make(chan struct{})
+	waiter := s.waiters.PushBack(ready)
+	s.lock.Unlock()
+
+	if done == nil {
+		<-ready
+		return true
+	}
+
+	select {
+	case <-ready:
+		return true
+	case <-done:
+		s.lock.Lock()
+		defer s.lock.Unlock()
+
+		// Release may have assigned this waiter a token at the same time as
+		// the timeout. Prefer that successful acquisition over the timeout.
+		select {
+		case <-ready:
 			return true
+		default:
+			s.waiters.Remove(waiter)
+			return false
 		}
-		return false
 	}
 }
