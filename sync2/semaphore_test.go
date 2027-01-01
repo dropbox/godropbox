@@ -1,6 +1,8 @@
 package sync2
 
 import (
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -161,4 +163,69 @@ func (suite *SemaphoreSuite) TestTryAcquire(t *C) {
 	s.Release()
 	res = s.TryAcquire(time.Millisecond)
 	t.Assert(res, IsTrue)
+}
+
+func TestUnboundedSemaphoreTimeoutsDoNotRetainGoroutines(t *testing.T) {
+	const attempts = 12
+	sem := NewUnboundedSemaphore(0)
+	defer func() {
+		for i := 0; i < attempts; i++ {
+			sem.Release()
+		}
+	}()
+
+	for i := 0; i < attempts; i++ {
+		if sem.TryAcquire(time.Millisecond) {
+			t.Fatalf("attempt %d unexpectedly acquired an empty semaphore", i)
+		}
+	}
+	time.Sleep(20 * time.Millisecond)
+
+	buf := make([]byte, 1<<20)
+	n := runtime.Stack(buf, true)
+	stacks := string(buf[:n])
+	acquireFrames := strings.Count(stacks, "github.com/dropbox/godropbox/sync2.(*unboundedSemaphore).Acquire(")
+	if acquireFrames != 0 {
+		t.Fatalf("timed-out calls retained %d goroutines in Acquire", acquireFrames)
+	}
+}
+
+func BenchmarkUnboundedSemaphoreAcquireRelease(b *testing.B) {
+	sem := NewUnboundedSemaphore(1)
+	for i := 0; i < b.N; i++ {
+		sem.Acquire()
+		sem.Release()
+	}
+}
+
+func BenchmarkUnboundedSemaphoreTryAcquireRelease(b *testing.B) {
+	sem := NewUnboundedSemaphore(1)
+	for i := 0; i < b.N; i++ {
+		if !sem.TryAcquire(time.Second) {
+			b.Fatal("failed to acquire available semaphore")
+		}
+		sem.Release()
+	}
+}
+
+func TestUnboundedSemaphoreLateReleaseAccounting(t *testing.T) {
+	const attempts = 4
+	sem := NewUnboundedSemaphore(0)
+	for i := 0; i < attempts; i++ {
+		if sem.TryAcquire(time.Millisecond) {
+			t.Fatal("unexpectedly acquired an empty semaphore")
+		}
+	}
+
+	for i := 0; i < attempts; i++ {
+		sem.Release()
+	}
+	for i := 0; i < attempts; i++ {
+		if !sem.TryAcquire(20 * time.Millisecond) {
+			t.Fatalf("late release %d was not available for acquisition", i)
+		}
+	}
+	if sem.TryAcquire(0) {
+		t.Fatal("late releases produced an extra acquisition")
+	}
 }
