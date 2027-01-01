@@ -231,6 +231,9 @@ func (l *rateLimiterImpl) throttle(request float64, tryOnce bool) bool {
 	throttled := false
 
 	for {
+		if l.maxQuota == 0 && !tryOnce {
+			return throttled
+		}
 		if l.maxQuota == Unlimited || l.stopped {
 			return false
 		}
